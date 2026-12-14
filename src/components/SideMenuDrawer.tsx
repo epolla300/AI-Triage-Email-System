@@ -82,6 +82,38 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
               </button>
             </div>
 
+            {/* Project & Authors */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">
+                Project &amp; Authors
+              </div>
+
+              <div className="p-3 rounded-2xl bg-white/80 border border-slate-200/80 shadow-2xs space-y-2.5">
+                <a
+                  href="https://github.com/epolla300/AI-Triage-Email-System"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-indigo-700 transition-colors text-xs font-semibold"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Github className="w-4 h-4 shrink-0" />
+                    <span className="truncate">epolla300/AI-Triage-Email-System</span>
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                </a>
+
+                <div className="pt-1 border-t border-slate-100 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <Users className="w-3 h-3 text-indigo-600" />
+                    <span>Authors · Team TriageIQ</span>
+                  </div>
+                  <div className="text-xs font-medium text-slate-700 leading-relaxed">
+                    Evan Pollard · Andrew Nava · Christopher Manley · Ryan Azadi
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Page Visibility Toggles */}
             <div className="space-y-2.5">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">
@@ -286,51 +318,19 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
                   </span>
                 </button>
               )}
+
             </div>
           </div>
 
-          {/* Project Info & Drawer Footer */}
-          <div className="pt-4 space-y-3">
-            <div className="space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">
-                Project &amp; Authors
-              </div>
-
-              <div className="p-3 rounded-2xl bg-white/80 border border-slate-200/80 shadow-2xs space-y-2.5">
-                <a
-                  href="https://github.com/epolla300/AI-Triage-Email-System"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-indigo-700 transition-colors text-xs font-semibold"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <Github className="w-4 h-4 shrink-0" />
-                    <span className="truncate">epolla300/AI-Triage-Email-System</span>
-                  </span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                </a>
-
-                <div className="pt-1 border-t border-slate-100 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    <Users className="w-3 h-3 text-indigo-600" />
-                    <span>Authors · Team TriageIQ</span>
-                  </div>
-                  <div className="text-xs font-medium text-slate-700 leading-relaxed">
-                    Andrew Nava · Ryan A. · Evan P. · Christopher M.
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-slate-200/80">
-              <div className="px-3 py-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80 flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-600 capitalize">
-                  {llmConfig.provider}
-                </span>
-                <span className="font-mono font-bold text-indigo-700 truncate max-w-[150px]">
-                  {llmConfig.model}
-                </span>
-              </div>
+          {/* Drawer Footer */}
+          <div className="pt-4 mt-4 border-t border-slate-200/80">
+            <div className="px-3 py-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80 flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-600 capitalize">
+                {llmConfig.provider}
+              </span>
+              <span className="font-mono font-bold text-indigo-700 truncate max-w-[150px]">
+                {llmConfig.model}
+              </span>
             </div>
           </div>
         </aside>

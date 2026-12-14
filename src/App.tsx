@@ -5,7 +5,6 @@ import { AgentsTab } from './components/AgentsTab';
 import { ForwardingTab } from './components/ForwardingTab';
 import { AnalyticsDrawer } from './components/AnalyticsDrawer';
 import { AnalyticsTab } from './components/AnalyticsTab';
-import { CapstoneWrapUpTab } from './components/CapstoneWrapUpTab';
 import { ComposeModal } from './components/ComposeModal';
 import { ConnectInboxModal, ImportedInboxMessage } from './components/ConnectInboxModal';
 import { SmtpConfig } from './components/SmtpConfigModal';
@@ -28,13 +27,7 @@ import {
 } from './utils/evaluation';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'inbox' | 'agents' | 'forwarding' | 'analytics' | 'wrapup'>(() => {
-    try {
-      return localStorage.getItem('centelli_show_wrapup_page') === 'false' ? 'inbox' : 'wrapup';
-    } catch {
-      return 'wrapup';
-    }
-  });
+  const [activeTab, setActiveTab] = useState<'inbox' | 'agents' | 'forwarding' | 'analytics'>('inbox');
   
   // Emails start empty strictly per prompt constraint:
   // "Do not add unnesscary test data or fill in any for examples, that is for the user to do."
@@ -85,14 +78,6 @@ export default function App() {
   const [showAnalyticsPage, setShowAnalyticsPage] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('centelli_show_analytics_page');
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
-  const [showWrapUpPage, setShowWrapUpPage] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('centelli_show_wrapup_page');
       return saved === null ? true : saved === 'true';
     } catch {
       return true;
@@ -201,20 +186,6 @@ export default function App() {
         localStorage.setItem('centelli_show_analytics_page', String(next));
       } catch {}
       if (!next && activeTab === 'analytics') {
-        setActiveTab('inbox');
-      }
-      return next;
-    });
-  };
-
-  // Toggle Wrap-Up Page visibility
-  const handleToggleWrapUpPage = () => {
-    setShowWrapUpPage((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('centelli_show_wrapup_page', String(next));
-      } catch {}
-      if (!next && activeTab === 'wrapup') {
         setActiveTab('inbox');
       }
       return next;
@@ -795,7 +766,6 @@ export default function App() {
         isProcessing={isProcessing}
         showAgentsPage={showAgentsPage}
         showAnalyticsPage={showAnalyticsPage}
-        showWrapUpPage={showWrapUpPage}
         onOpenSideMenu={() => setIsSideMenuOpen(true)}
       />
 
@@ -882,7 +852,6 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'wrapup' && showWrapUpPage && <CapstoneWrapUpTab />}
       </main>
 
       {/* Compose Email Modal */}
@@ -909,8 +878,6 @@ export default function App() {
         onToggleAgentsPage={handleToggleAgentsPage}
         showAnalyticsPage={showAnalyticsPage}
         onToggleAnalyticsPage={handleToggleAnalyticsPage}
-        showWrapUpPage={showWrapUpPage}
-        onToggleWrapUpPage={handleToggleWrapUpPage}
         emailCount={emails.length}
         processedCount={processedCount}
         llmConfig={llmConfig}
