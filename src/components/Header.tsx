@@ -1,10 +1,10 @@
 import React from 'react';
-import { Bot, BarChart3, Inbox, Send, Menu } from 'lucide-react';
+import { Bot, BarChart3, Inbox, Send, Menu, FileCheck2 } from 'lucide-react';
 import { LLMConfig } from '../types/triage';
 
 interface HeaderProps {
-  activeTab: 'inbox' | 'agents' | 'forwarding' | 'analytics';
-  setActiveTab: (tab: 'inbox' | 'agents' | 'forwarding' | 'analytics') => void;
+  activeTab: 'inbox' | 'agents' | 'forwarding' | 'analytics' | 'wrapup';
+  setActiveTab: (tab: 'inbox' | 'agents' | 'forwarding' | 'analytics' | 'wrapup') => void;
   llmConfig: LLMConfig;
   onOpenAnalytics: () => void;
   emailCount: number;
@@ -12,6 +12,7 @@ interface HeaderProps {
   isProcessing: boolean;
   showAgentsPage: boolean;
   showAnalyticsPage: boolean;
+  showWrapUpPage: boolean;
   onOpenSideMenu: () => void;
 }
 
@@ -25,6 +26,7 @@ export const Header: React.FC<HeaderProps> = ({
   isProcessing,
   showAgentsPage,
   showAnalyticsPage,
+  showWrapUpPage,
   onOpenSideMenu
 }) => {
   return (
@@ -101,6 +103,20 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <BarChart3 className="w-4 h-4" />
               <span>Analytics</span>
+            </button>
+          )}
+
+          {showWrapUpPage && (
+            <button
+              onClick={() => setActiveTab('wrapup')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs md:text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === 'wrapup'
+                  ? 'bg-white text-indigo-700 shadow-[0_3px_10px_-2px_rgba(79,70,229,0.22),0_1px_3px_rgba(15,23,42,0.08)] ring-1 ring-indigo-500/10'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileCheck2 className="w-4 h-4" />
+              <span>Wrap-Up</span>
             </button>
           )}
         </nav>
