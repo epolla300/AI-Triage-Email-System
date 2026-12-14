@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { X, Bot, BarChart3, Inbox, Send, SlidersHorizontal, ArrowUpRight, Github, ExternalLink, Users } from 'lucide-react';
+import { X, Bot, BarChart3, Inbox, Send, SlidersHorizontal, ArrowUpRight, Github, ExternalLink, Users, FileSpreadsheet } from 'lucide-react';
 import { LLMConfig } from '../types/triage';
 
 interface SideMenuDrawerProps {
@@ -110,6 +110,34 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
                   <div className="text-xs font-medium text-slate-700 leading-relaxed">
                     Evan Pollard · Andrew Nava · Christopher Manley · Ryan Azadi
                   </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Evaluation &amp; Run Logs
+                  </div>
+                  <a
+                    href="/AI_Email_Triage_Capstone_Evaluation_1.1.xlsx"
+                    download="AI_Email_Triage_Capstone_Evaluation_1.1.xlsx"
+                    className="flex items-center justify-between px-2 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors text-xs font-medium"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="truncate">Capstone Evaluation 1.1.xlsx</span>
+                    </span>
+                    <ArrowUpRight className="w-3 h-3 shrink-0 opacity-70" />
+                  </a>
+                  <a
+                    href="/scored_run_log.xlsx"
+                    download="scored_run_log.xlsx"
+                    className="flex items-center justify-between px-2 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors text-xs font-medium"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="truncate">Scored Run Log.xlsx</span>
+                    </span>
+                    <ArrowUpRight className="w-3 h-3 shrink-0 opacity-70" />
+                  </a>
                 </div>
               </div>
             </div>

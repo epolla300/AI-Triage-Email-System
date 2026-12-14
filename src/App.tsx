@@ -67,6 +67,23 @@ export default function App() {
   });
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
   const [isSideMenuOpen, setIsSideMenuOpen] = useState(false);
+  const [hasOpenedMenu, setHasOpenedMenu] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('centelli_has_opened_menu') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleOpenSideMenu = () => {
+    setIsSideMenuOpen(true);
+    if (!hasOpenedMenu) {
+      setHasOpenedMenu(true);
+      try {
+        localStorage.setItem('centelli_has_opened_menu', 'true');
+      } catch {}
+    }
+  };
   const [showAgentsPage, setShowAgentsPage] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('centelli_show_agents_page');
@@ -766,7 +783,8 @@ export default function App() {
         isProcessing={isProcessing}
         showAgentsPage={showAgentsPage}
         showAnalyticsPage={showAnalyticsPage}
-        onOpenSideMenu={() => setIsSideMenuOpen(true)}
+        onOpenSideMenu={handleOpenSideMenu}
+        showMenuBadge={!hasOpenedMenu}
       />
 
       {/* Main Content Area */}

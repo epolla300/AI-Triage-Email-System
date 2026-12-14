@@ -13,6 +13,7 @@ interface HeaderProps {
   showAgentsPage: boolean;
   showAnalyticsPage: boolean;
   onOpenSideMenu: () => void;
+  showMenuBadge: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -25,7 +26,8 @@ export const Header: React.FC<HeaderProps> = ({
   isProcessing,
   showAgentsPage,
   showAnalyticsPage,
-  onOpenSideMenu
+  onOpenSideMenu,
+  showMenuBadge
 }) => {
   return (
     <header className="sticky top-0 z-30 w-full px-4 md:px-8 py-3.5 bg-white/35 backdrop-blur-xl border-b border-white/60 shadow-[0_8px_30px_-12px_rgba(79,70,229,0.12)] transition-colors">
@@ -122,11 +124,17 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenSideMenu}
-            className="flex items-center justify-center w-11 h-8 rounded-full bg-white/75 border border-white/80 text-slate-700 shadow-sm backdrop-blur-xl hover:border-indigo-400 hover:text-indigo-700 transition-colors cursor-pointer"
+            className="flex items-center justify-center w-11 h-8 rounded-full bg-white/75 border border-white/80 text-slate-700 shadow-sm backdrop-blur-xl hover:border-indigo-400 hover:text-indigo-700 transition-colors cursor-pointer relative"
             aria-label="Open side menu"
-            title="Open side menu"
+            title="Open workspace menu &amp; deliverables"
           >
             <Menu className="w-4 h-4" />
+            {showMenuBadge && (
+              <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-indigo-600 text-[8px] font-bold text-white items-center justify-center">!</span>
+              </span>
+            )}
           </button>
         </div>
       </div>
