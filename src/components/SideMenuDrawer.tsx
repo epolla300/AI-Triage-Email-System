@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { X, Bot, BarChart3, Inbox, Send, SlidersHorizontal, ArrowUpRight, Github, ExternalLink, Users, FileSpreadsheet } from 'lucide-react';
+import { X, Bot, BarChart3, Inbox, Send, SlidersHorizontal, ArrowUpRight, Github, ExternalLink, Users, FileSpreadsheet, Globe } from 'lucide-react';
 import { LLMConfig } from '../types/triage';
 
 interface SideMenuDrawerProps {
@@ -98,6 +98,19 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
                   <span className="flex items-center gap-2 min-w-0">
                     <Github className="w-4 h-4 shrink-0" />
                     <span className="truncate">epolla300/AI-Triage-Email-System</span>
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                </a>
+
+                <a
+                  href="https://ai.studio/apps/b4334a03-aac9-4bdd-8004-adccf6d56414?fullscreenApplet=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 transition-colors text-xs font-semibold"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span className="truncate">AI Studio Live App</span>
                   </span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
                 </a>
