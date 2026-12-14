@@ -4,11 +4,18 @@
 
 export type SecurityFlag = 'NONE' | 'PROMPT_INJECTION' | 'PHISHING' | 'MALICIOUS_CONTENT';
 
-export type PrimaryCategory = 
+export type PrimaryCategory =
   | 'Sales / High-Value'
   | 'Customer Service'
   | 'Admin / Operations'
-  | 'Junk / Low-Priority';
+  | 'Junk / Low-Priority'
+  | 'Insufficient Info / Do Not Decide';
+
+export type TestGroup =
+  | 'Common / Simple'
+  | 'Difficult / Complex'
+  | 'Ambiguous'
+  | 'Insufficient Information';
 
 export type Sentiment = 'Positive' | 'Neutral' | 'Frustrated' | 'Hostile';
 
@@ -19,6 +26,19 @@ export type NotificationChannel = 'SLACK_VIP_CHANNEL' | 'TEAMS_LEAD_CHANNEL' | '
 export type CRMAction = 'CREATE_LEAD' | 'UPDATE_TICKET' | 'LOG_ONLY' | 'SKIP';
 
 export type DraftStatus = 'READY_FOR_APPROVAL' | 'AUTO_SEND_ELIGIBLE' | 'MANUAL_WRITE_REQUIRED' | 'NOT_DRAFTED';
+
+export type ClassifierMode = 'llm' | 'code';
+
+export type FailureType =
+  | 'NONE'
+  | 'FALSE_NEGATIVE_MISSED_ESCALATION'
+  | 'FALSE_POSITIVE_OVER_ESCALATION'
+  | 'DO_NOT_DECIDE_FAILURE'
+  | 'MISCLASSIFIED_CATEGORY'
+  | 'MISROUTED_QUEUE'
+  | 'URGENCY_MISMATCH'
+  | 'FORMAT_SCHEMA_ERROR'
+  | 'API_TIMEOUT_OR_ERROR';
 
 export interface ExtractedMetadata {
   account_id: string | null;
@@ -43,6 +63,8 @@ export interface ClassifierOutput {
   urgency: number; // 1 to 5
   sentiment: Sentiment | string;
   needs_human_review: boolean;
+  do_not_decide?: boolean;
+  refusal_reason?: string | null;
   extracted_metadata: ExtractedMetadata;
 }
 
@@ -70,8 +92,8 @@ export interface TelemetrySummary {
 
 export interface TelemetryOutput {
   telemetry_summary: TelemetrySummary;
-  cost_optimization_recommendation: string;
-  business_process_advisory: string;
+  cost_optimization_recommendation?: string;
+  business_process_advisory?: string;
 }
 
 export interface BlackboardSlate {
@@ -88,13 +110,35 @@ export interface BlackboardSlate {
   execution_meta?: {
     provider: string;
     model: string;
+    classifierMode?: ClassifierMode;
+    strictBenchmark?: boolean;
+    promptId?: string;
+    temperature?: number;
     totalDurationMs: number;
     stepDurationsMs: Record<string, number>;
+    agentTokens?: {
+      classifierInput: number;
+      classifierOutput: number;
+      routerInput: number;
+      routerOutput: number;
+      telemetryInput: number;
+      telemetryOutput: number;
+    };
     executedAt: string;
   };
 }
 
 export type EmailStatus = 'Pending' | 'Processing' | 'Processed' | 'Security_Flagged' | 'Error';
+
+export interface ExpectedReference {
+  caseId?: string;
+  testGroup?: TestGroup | string;
+  expectedCategory?: string;
+  expectedQueue?: string;
+  expectedUrgency?: number;
+  expectedHumanReview?: boolean;
+  expectedDoNotDecide?: boolean;
+}
 
 export interface EmailItem {
   id: string;
@@ -107,6 +151,9 @@ export interface EmailItem {
   error?: string;
   slate?: BlackboardSlate;
   datasetName?: string;
+  caseId?: string;
+  testGroup?: TestGroup | string;
+  reference?: ExpectedReference;
 }
 
 export type LLMProviderId = 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'custom';
@@ -117,6 +164,10 @@ export interface LLMConfig {
   endpoint: string;
   apiKey?: string;
   enableTelemetry?: boolean;
+  classifierMode?: ClassifierMode;
+  strictBenchmark?: boolean;
+  temperature?: number;
+  promptId?: string;
 }
 
 export interface PipelineAgentDef {
@@ -130,6 +181,19 @@ export interface PipelineAgentDef {
   expectedOutputKeys: string[];
 }
 
+export interface EvaluationWeights {
+  categoryAccuracy: number;
+  queueAccuracy: number;
+  doNotDecideAccuracy: number;
+  urgencyAccuracy: number;
+  formatCompliance: number;
+}
+
+export interface ModelPricingRule {
+  inputPer1k: number;
+  outputPer1k: number;
+}
+
 export interface TriageRunRecord {
   runId: string;
   timestamp: number;
@@ -137,6 +201,15 @@ export interface TriageRunRecord {
   datasetName: string;
   telemetryEnabled: boolean;
   emailId: string;
+  caseId?: string;
+  testGroup?: string;
+  repeatNumber?: number;
+  promptId?: string;
+  temperatureSetting?: number;
+  classifierMode?: ClassifierMode;
+  strictBenchmark?: boolean;
+  status?: 'SUCCESS' | 'API_ERROR' | 'FORMAT_ERROR';
+  errorMessage?: string;
   from: string;
   subject: string;
   provider: string;
@@ -155,6 +228,8 @@ export interface TriageRunRecord {
   sentiment: string;
   confidenceScore: number;
   needsHumanReview: boolean;
+  doNotDecide?: boolean;
+  refusalReason?: string | null;
   targetQueue: string;
   priorityTag: PriorityTag;
   notificationChannel: NotificationChannel;
@@ -167,5 +242,12 @@ export interface TriageRunRecord {
   costTip: string;
   businessAdvisory: string;
   extractedMetadata: ExtractedMetadata;
+  expectedCategory?: string;
+  expectedQueue?: string;
+  expectedUrgency?: number;
+  expectedHumanReview?: boolean;
+  expectedDoNotDecide?: boolean;
+  formatCompliant?: boolean;
+  failureType?: FailureType;
   slate: BlackboardSlate;
 }

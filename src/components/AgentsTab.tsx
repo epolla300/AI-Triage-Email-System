@@ -119,7 +119,7 @@ export const AgentsTab: React.FC<AgentsTabProps> = ({
           Agent Blackboard Pipeline
         </h2>
         <p className="text-xs text-slate-600 font-medium">
-          Hybrid 4-stage triage pipeline: Agents 1–2 execute deterministically in code (0 tokens); Router &amp; Telemetry run on your configured LLM.
+          Agent 1 runs deterministically in code as a privacy &amp; security firewall (0 tokens); Classifier, Router &amp; Telemetry execute on your active LLM for controlled evaluation.
         </p>
       </div>
 
@@ -168,12 +168,35 @@ export const AgentsTab: React.FC<AgentsTabProps> = ({
               type="text"
               value={llmConfig.model}
               onChange={(e) => setLLMConfig({ ...llmConfig, model: e.target.value })}
-              placeholder="e.g. gemini-3.8-flash, gpt-4o, claude-3-5-sonnet"
+              placeholder="e.g. gemini-3.5-flash-lite, gemini-4-hydrogen, gpt-4o"
               className="w-full px-3 py-2 text-xs rounded-xl glass-input font-mono bg-white text-slate-900 border border-slate-300 shadow-2xs"
             />
-            <p className="text-[10px] text-slate-500 font-medium mt-1">
-              Passes directly to provider SDK or API request body.
-            </p>
+            {llmConfig.provider === 'gemini' ? (
+              <div className="flex items-center gap-1 flex-wrap mt-1.5">
+                {[
+                  { id: 'gemini-3.5-flash-lite', label: '3.5 Flash Lite (High Quota)' },
+                  { id: 'gemini-4-hydrogen', label: '4 Hydrogen (20/day Free)' },
+                  { id: 'gemini-4-neon', label: '4 Neon (Paid)' }
+                ].map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setLLMConfig({ ...llmConfig, model: preset.id })}
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                      llmConfig.model === preset.id
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[10px] text-slate-500 font-medium mt-1">
+                Passes directly to provider SDK or API request body.
+              </p>
+            )}
           </div>
 
           {/* API Endpoint */}
@@ -231,6 +254,85 @@ export const AgentsTab: React.FC<AgentsTabProps> = ({
               <Zap className="w-3.5 h-3.5 text-indigo-600" />
               <span>{testResult?.testing ? 'Testing...' : 'Test Connection'}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Row 3: Controlled Benchmark & Evaluation Settings */}
+        <div className="pt-3 border-t border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3 items-center">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+              Agent 2 Classifier Engine:
+            </label>
+            <select
+              value={llmConfig.classifierMode || 'llm'}
+              onChange={(e) =>
+                setLLMConfig({
+                  ...llmConfig,
+                  classifierMode: e.target.value as 'llm' | 'code'
+                })
+              }
+              className="w-full px-3 py-1.5 text-xs rounded-xl glass-input font-semibold bg-white text-slate-900 border border-slate-300 shadow-2xs cursor-pointer"
+            >
+              <option value="llm">LLM Evaluation Mode (Active Model)</option>
+              <option value="code">Code Baseline (Deterministic Rules)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+              Sampling / Repeatability:
+            </label>
+            {llmConfig.provider === 'gemini' ? (
+              <div className="px-3 py-1.5 text-xs rounded-xl bg-slate-50 border border-slate-200 text-slate-700 font-mono">
+                seed=42 (Fixed)
+              </div>
+            ) : (
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.1}
+                value={typeof llmConfig.temperature === 'number' ? llmConfig.temperature : 0}
+                onChange={(e) =>
+                  setLLMConfig({
+                    ...llmConfig,
+                    temperature: Math.min(1, Math.max(0, parseFloat(e.target.value) || 0))
+                  })
+                }
+                className="w-full px-3 py-1.5 text-xs rounded-xl glass-input font-mono bg-white text-slate-900 border border-slate-300 shadow-2xs"
+              />
+            )}
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+              Prompt Version ID:
+            </label>
+            <input
+              type="text"
+              value={llmConfig.promptId || 'EVAL-PROMPT-v2.0'}
+              onChange={(e) => setLLMConfig({ ...llmConfig, promptId: e.target.value })}
+              className="w-full px-3 py-1.5 text-xs rounded-xl glass-input font-mono bg-white text-slate-900 border border-slate-300 shadow-2xs"
+            />
+          </div>
+
+          <div className="pt-3 md:pt-4">
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={llmConfig.strictBenchmark !== false}
+                onChange={(e) =>
+                  setLLMConfig({
+                    ...llmConfig,
+                    strictBenchmark: e.target.checked
+                  })
+                }
+                className="accent-indigo-600 cursor-pointer"
+              />
+              <span className="text-[11px] font-bold text-slate-800">
+                Strict Benchmark (No silent fallback)
+              </span>
+            </label>
           </div>
         </div>
 
@@ -294,7 +396,8 @@ export const AgentsTab: React.FC<AgentsTabProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           {pipelineAgents.map((agent, index) => {
             const isTelemetryAgent = agent.id === 5;
-            const isCodeAgent = agent.executionMode === 'code';
+            const isCodeAgent =
+              agent.id === 1 || agent.id === 5 || (agent.id === 2 && llmConfig.classifierMode === 'code');
             const isTelemetryBypassed = isTelemetryAgent && llmConfig.enableTelemetry === false;
             const isCurrent = isProcessing && activeAgentIndex === index;
             const output = getAgentOutput(agent.id);

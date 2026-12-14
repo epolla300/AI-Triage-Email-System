@@ -4,9 +4,10 @@ import path from 'path';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
+import nodemailer, { type Transporter } from 'nodemailer';
 import {
   BlackboardSlate,
   LLMConfig,
@@ -380,14 +381,26 @@ function runCodeClassifier(sanitizer: SanitizerOutput): ClassifierOutput {
 
   let category: ClassifierOutput['category'];
   let confidenceScore: number;
+  let doNotDecide = false;
+  let refusalReason: string | null = null;
+
+  const nonZeroCats = scores.filter((s) => s.score > 0);
+  const isConflictingTie =
+    nonZeroCats.length >= 2 &&
+    nonZeroCats[0].score >= 2 &&
+    nonZeroCats[0].score - nonZeroCats[1].score <= 0;
 
   if (!sanitizer.is_safe) {
     category = 'Junk / Low-Priority';
     confidenceScore = 0.99;
-  } else if (scores[0].score === 0) {
-    // No strong keywords matched -> default to Customer Service with lower confidence so human review triggers
-    category = 'Customer Service';
-    confidenceScore = 0.72;
+  } else if (scores[0].score === 0 || isConflictingTie) {
+    category = 'Insufficient Info / Do Not Decide';
+    confidenceScore = scores[0].score === 0 ? 0.35 : 0.55;
+    doNotDecide = true;
+    refusalReason =
+      scores[0].score === 0
+        ? 'Insufficient domain signals to assign a department queue reliably.'
+        : 'Conflicting multi-department signals require human triage before routing.';
   } else {
     category = scores[0].cat;
     const margin = scores[0].score - scores[1].score;
@@ -397,7 +410,9 @@ function runCodeClassifier(sanitizer: SanitizerOutput): ClassifierOutput {
 
   // Secondary Intent Identification
   let intent = 'General Inquiry';
-  if (!sanitizer.is_safe) {
+  if (doNotDecide) {
+    intent = 'Insufficient Information / Abstain';
+  } else if (!sanitizer.is_safe) {
     intent =
       sanitizer.security_flag === 'PROMPT_INJECTION'
         ? 'Security Threat / Prompt Injection'
@@ -474,6 +489,7 @@ function runCodeClassifier(sanitizer: SanitizerOutput): ClassifierOutput {
 
   const needsHumanReview =
     !sanitizer.is_safe ||
+    doNotDecide ||
     confidenceScore < 0.8 ||
     sentiment === 'Hostile' ||
     hasLegalKeywords;
@@ -485,6 +501,8 @@ function runCodeClassifier(sanitizer: SanitizerOutput): ClassifierOutput {
     urgency,
     sentiment,
     needs_human_review: needsHumanReview,
+    do_not_decide: doNotDecide,
+    refusal_reason: refusalReason,
     extracted_metadata: {
       account_id: accountMatch ? accountMatch[1] : null,
       requested_dates: dateMatch ? dateMatch[0] : null,
@@ -520,6 +538,13 @@ function deterministicAnalyze(email: { from: string; subject: string; body: stri
     notif = 'SLACK_VIP_CHANNEL';
     crmAction = 'LOG_ONLY';
     routingReason = 'Security vector triggered automated quarantine isolation.';
+  } else if (category === 'Insufficient Info / Do Not Decide' || classifier.do_not_decide) {
+    targetQueue = 'Human_Triage_Queue';
+    assignedTeam = 'Human Triage Desk';
+    priorityTag = urgency >= 4 ? 'HIGH' : 'NORMAL';
+    notif = 'NONE';
+    crmAction = 'LOG_ONLY';
+    routingReason = classifier.refusal_reason || 'Insufficient or conflicting details; routed to Human_Triage_Queue rather than guessing.';
   } else if (category === 'Sales / High-Value') {
     targetQueue = 'Sales_Gold_Queue';
     assignedTeam = 'Enterprise Commercial Team';
@@ -615,13 +640,7 @@ function deterministicAnalyze(email: { from: string; subject: string; body: stri
       total_input_tokens: inputToks,
       total_output_tokens: outputToks,
       total_pipeline_cost_usd: parseFloat(cost.toFixed(5))
-    },
-    cost_optimization_recommendation: category === 'Junk / Low-Priority'
-      ? 'Agents 1 & 2 blocked/filtered this payload in code (0 LLM tokens). Consider skipping LLM reply drafting for spam/quarantine payloads to achieve 100% token savings.'
-      : 'Agents 1 & 2 execute deterministically in code (0 tokens). Consolidating Agent 3 routing into rules could further reduce LLM latency.',
-    business_process_advisory: urgency >= 4
-      ? 'High-urgency transaction: Recommended establishing an automated SLA escalation trigger if unassigned after 15 minutes.'
-      : 'Routine transaction: Standard 4-hour SLA applies. Candidate for 1-click automated response approval.'
+    }
   };
 
   return { sanitizer, classifier, router, replyDrafter, telemetry };
@@ -633,7 +652,7 @@ function deterministicAnalyze(email: { from: string; subject: string; body: stri
 async function callGemini(
   systemInstruction: string,
   userPrompt: string,
-  modelName: string = 'gemini-3.8-flash',
+  modelName: string = 'gemini-4-hydrogen',
   customKey?: string
 ): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
   const apiKey = customKey || process.env.GEMINI_API_KEY;
@@ -641,6 +660,7 @@ async function callGemini(
     throw new Error('GEMINI_API_KEY is not configured on the server or in request.');
   }
 
+  const resolvedModel = modelName || 'gemini-4-hydrogen';
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -650,20 +670,70 @@ async function callGemini(
     }
   });
 
-  const response = await ai.models.generateContent({
-    model: modelName || 'gemini-3.8-flash',
-    contents: userPrompt,
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json'
+  const supportsThinkingLow = /^gemini-4-(?:hydrogen|neon|argon|carbon)/i.test(resolvedModel);
+  const maxAttempts = 3;
+  let lastErr: any = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: resolvedModel,
+        contents: userPrompt,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          seed: 42,
+          ...(supportsThinkingLow ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {})
+        }
+      });
+
+      const rawText = response.text;
+      if (!rawText || !rawText.trim()) {
+        const finishReason = response.candidates?.[0]?.finishReason || 'EMPTY_RESPONSE';
+        throw new Error(`Gemini returned empty output (${finishReason}) for model ${resolvedModel}.`);
+      }
+
+      const inputTokens = response.usageMetadata?.promptTokenCount || 250;
+      const outputTokens = response.usageMetadata?.candidatesTokenCount || 100;
+
+      return { text: rawText, inputTokens, outputTokens };
+    } catch (err: any) {
+      lastErr = err;
+      const msg = String(err?.message || '');
+      const status = err?.status || err?.code;
+      const isDailyQuota = /PerDay|GenerateRequestsPerDay/i.test(msg);
+      if (isDailyQuota || status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) {
+        if (isDailyQuota) {
+          throw new Error(
+            `Gemini daily free-tier quota exceeded (429 RESOURCE_EXHAUSTED) for model "${resolvedModel}". Switch to "gemini-3.5-flash-lite" in the Agents tab or upgrade your API key in Settings > Secrets.`
+          );
+        }
+      }
+      const isRetryable =
+        !isDailyQuota &&
+        (status === 429 ||
+          status === 503 ||
+          /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|rate.?limit|ECONNRESET/i.test(msg));
+      if (isRetryable && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+        continue;
+      }
+      if (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) {
+        throw new Error(
+          `Gemini rate/quota limit reached (429 RESOURCE_EXHAUSTED) for model "${resolvedModel}". Pause briefly, switch to "gemini-3.5-flash-lite", or use a billing-enabled API key in Settings > Secrets.`
+        );
+      }
+      if (status === 404 || /NOT_FOUND/i.test(msg)) {
+        throw new Error(`Gemini model "${resolvedModel}" was not found (404). Select "gemini-3.5-flash-lite" or "gemini-4-hydrogen".`);
+      }
+      if (status === 403 || status === 400 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+        throw new Error(`Gemini API key error (${status || 403}). Check your API key in Settings > Secrets.`);
+      }
+      throw err;
     }
-  });
+  }
 
-  const text = response.text || '{}';
-  const inputTokens = response.usageMetadata?.promptTokenCount || 250;
-  const outputTokens = response.usageMetadata?.candidatesTokenCount || 100;
-
-  return { text, inputTokens, outputTokens };
+  throw lastErr || new Error('Gemini API call failed.');
 }
 
 /**
@@ -692,6 +762,7 @@ async function callOpenAICompatible(
     headers,
     body: JSON.stringify({
       model: config.model || 'gpt-4o-mini',
+      temperature: typeof config.temperature === 'number' ? config.temperature : 0,
       messages: [
         { role: 'system', content: systemInstruction },
         { role: 'user', content: userPrompt }
@@ -737,6 +808,7 @@ async function callAnthropic(
     headers,
     body: JSON.stringify({
       model: config.model || 'claude-3-5-sonnet-20241022',
+      temperature: typeof config.temperature === 'number' ? config.temperature : 0,
       system: `${systemInstruction}\nReturn your answer strictly as valid JSON without extra text or markdown wraps.`,
       messages: [{ role: 'user', content: userPrompt }],
       max_tokens: 1500
@@ -759,7 +831,7 @@ async function callAnthropic(
   return { text: cleaned, inputTokens, outputTokens };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number = 5500): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number = 45000): Promise<T> {
   let timeoutId: NodeJS.Timeout;
   const timeoutPromise = new Promise<T>((_, reject) => {
     timeoutId = setTimeout(() => reject(new Error(`API call timed out after ${ms}ms`)), ms);
@@ -769,8 +841,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number = 5500): Promise<T> {
   });
 }
 
+class FormatSchemaError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FormatSchemaError';
+  }
+}
+
 /**
- * Unified Agent Dispatcher: calls selected model or falls back gracefully
+ * Unified Agent Dispatcher: calls selected model with controlled settings
  */
 async function callAgent(
   systemInstruction: string,
@@ -781,34 +860,48 @@ async function callAgent(
   let inputTokens = 0;
   let outputTokens = 0;
 
-  try {
-    if (config.provider === 'gemini') {
-      const res = await withTimeout(callGemini(systemInstruction, userPrompt, config.model, config.apiKey), 5500);
-      rawText = res.text;
-      inputTokens = res.inputTokens;
-      outputTokens = res.outputTokens;
-    } else if (config.provider === 'openai' || config.provider === 'ollama' || config.provider === 'custom') {
-      const res = await withTimeout(callOpenAICompatible(systemInstruction, userPrompt, config), 5500);
-      rawText = res.text;
-      inputTokens = res.inputTokens;
-      outputTokens = res.outputTokens;
-    } else if (config.provider === 'anthropic') {
-      const res = await withTimeout(callAnthropic(systemInstruction, userPrompt, config), 5500);
-      rawText = res.text;
-      inputTokens = res.inputTokens;
-      outputTokens = res.outputTokens;
-    } else {
-      throw new Error(`Unsupported provider: ${config.provider}`);
-    }
-
-    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    return { json: parsed, inputTokens, outputTokens };
-  } catch (err: any) {
-    // If the external LLM call failed or wasn't configured, log and throw so the pipeline orchestrator can use deterministic fallback
-    console.warn(`[Agent Execution Notice] Using deterministic analyzer: ${err.message}`);
-    throw err;
+  if (config.provider === 'gemini') {
+    const res = await withTimeout(callGemini(systemInstruction, userPrompt, config.model, config.apiKey), 45000);
+    rawText = res.text;
+    inputTokens = res.inputTokens;
+    outputTokens = res.outputTokens;
+  } else if (config.provider === 'openai' || config.provider === 'ollama' || config.provider === 'custom') {
+    const res = await withTimeout(callOpenAICompatible(systemInstruction, userPrompt, config), 45000);
+    rawText = res.text;
+    inputTokens = res.inputTokens;
+    outputTokens = res.outputTokens;
+  } else if (config.provider === 'anthropic') {
+    const res = await withTimeout(callAnthropic(systemInstruction, userPrompt, config), 45000);
+    rawText = res.text;
+    inputTokens = res.inputTokens;
+    outputTokens = res.outputTokens;
+  } else {
+    throw new Error(`Unsupported provider: ${config.provider}`);
   }
+
+  const cleaned = rawText.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
+  let parsed: any;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch {
+        throw new FormatSchemaError(`Invalid JSON returned by ${config.provider} (${config.model}): ${cleaned.slice(0, 140)}`);
+      }
+    } else {
+      throw new FormatSchemaError(`Invalid JSON returned by ${config.provider} (${config.model}): ${cleaned.slice(0, 140)}`);
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new FormatSchemaError(`Expected JSON object from ${config.provider} (${config.model}).`);
+  }
+
+  return { json: parsed, inputTokens, outputTokens };
 }
 
 // ----------------------------------------------------
@@ -820,7 +913,7 @@ app.get('/api/health', (req: Request, res: Response) => {
   res.json({
     status: 'ok',
     defaultProvider: 'gemini',
-    defaultModel: 'gemini-3.8-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     geminiKeyConfigured: Boolean(process.env.GEMINI_API_KEY)
   });
 });
@@ -837,10 +930,10 @@ app.post('/api/test-connection', async (req: Request, res: Response) => {
       const test = await callGemini(
         'Return JSON: {"status": "ok", "provider": "gemini"}',
         'Ping',
-        config.model || 'gemini-3.8-flash',
+        config.model || 'gemini-4-hydrogen',
         apiKey
       );
-      return res.json({ success: true, message: `Connected to Gemini (${config.model || 'gemini-3.8-flash'})`, payload: JSON.parse(test.text) });
+      return res.json({ success: true, message: `Connected to Gemini (${config.model || 'gemini-4-hydrogen'})`, payload: JSON.parse(test.text) });
     } else if (config.provider === 'openai' || config.provider === 'custom' || config.provider === 'ollama') {
       const test = await callOpenAICompatible(
         'Return JSON: {"status": "ok"}',
@@ -862,20 +955,29 @@ app.post('/api/test-connection', async (req: Request, res: Response) => {
   }
 });
 
-// Triage Pipeline Execution
+// Triage Pipeline Execution (LLM Evaluation Mode + Do Not Decide + Strict Benchmark)
 app.post('/api/triage/single', async (req: Request, res: Response) => {
   const startTime = Date.now();
   const { email, config }: { email: { from: string; subject: string; body: string }; config?: LLMConfig } = req.body;
 
-  if (!email || !email.body) {
-    return res.status(400).json({ error: 'Missing email payload or body.' });
+  if (
+    !email ||
+    ((typeof email.body !== 'string' || !email.body.trim()) &&
+      (typeof email.subject !== 'string' || !email.subject.trim()))
+  ) {
+    return res.status(400).json({ error: 'Missing email payload: provide a subject or body.' });
   }
 
-  const activeConfig: LLMConfig = config || {
-    provider: 'gemini',
-    model: 'gemini-3.8-flash',
-    endpoint: 'https://generativelanguage.googleapis.com',
-    apiKey: process.env.GEMINI_API_KEY || ''
+  const activeConfig: LLMConfig = {
+    provider: config?.provider || 'gemini',
+    model: config?.model || 'gemini-3.5-flash-lite',
+    endpoint: config?.endpoint || 'https://generativelanguage.googleapis.com',
+    apiKey: config?.apiKey ?? process.env.GEMINI_API_KEY ?? '',
+    enableTelemetry: config?.enableTelemetry !== false,
+    classifierMode: config?.classifierMode || 'llm',
+    strictBenchmark: config?.strictBenchmark !== false,
+    temperature: typeof config?.temperature === 'number' ? config.temperature : 0,
+    promptId: config?.promptId || 'EVAL-PROMPT-v2.0'
   };
 
   const slate: BlackboardSlate = {
@@ -887,12 +989,20 @@ app.post('/api/triage/single', async (req: Request, res: Response) => {
   };
 
   const stepDurations: Record<string, number> = {};
+  const agentTokens = {
+    classifierInput: 0,
+    classifierOutput: 0,
+    routerInput: 0,
+    routerOutput: 0,
+    telemetryInput: 0,
+    telemetryOutput: 0
+  };
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
 
   try {
     // ---------------------------------------------
-    // Agent 1: Sanitizer & Security Agent (Code Engine - 0 LLM Tokens)
+    // Agent 1: Sanitizer & Security Agent (Code Privacy Firewall - 0 LLM Tokens)
     // ---------------------------------------------
     const t1 = Date.now();
     const sanitizerRes: SanitizerOutput = runCodeSanitizer(slate.raw_input);
@@ -900,10 +1010,120 @@ app.post('/api/triage/single', async (req: Request, res: Response) => {
     slate.agent1_sanitizer = sanitizerRes;
 
     // ---------------------------------------------
-    // Agent 2: Classifier Agent (Code Engine - 0 LLM Tokens)
+    // Agent 2: Classifier & Extraction Agent (LLM Evaluation Mode by default)
     // ---------------------------------------------
     const t2 = Date.now();
-    const classifierRes: ClassifierOutput = runCodeClassifier(slate.agent1_sanitizer);
+    let classifierRes: ClassifierOutput;
+
+    if (activeConfig.classifierMode === 'code') {
+      classifierRes = runCodeClassifier(slate.agent1_sanitizer);
+    } else {
+      const prompt2 = `TITLE: You are the Classifier & Extraction Agent for AI Email Triage (${activeConfig.promptId}).
+ROLE: Evaluate the sanitized incoming email and return a strict structured JSON classification, extraction, and abstention ("Do Not Decide") decision.
+TASKS:
+Step 1. Primary Category (choose EXACTLY ONE):
+- "Sales / High-Value": RFPs, enterprise quotes, demos, seat licenses, partnerships, group deals.
+- "Customer Service": Technical issues, outages, bugs, refunds, booking modifications, account access, support FAQs.
+- "Admin / Operations": Vendor invoices, AP/AR, W-9, payroll, HR, IT access, compliance, billing statements.
+- "Junk / Low-Priority": Promotional spam, newsletters, unsolicited marketing, or flagged security threats.
+- "Insufficient Info / Do Not Decide": Use this explicit abstention outcome whenever the email is too vague, lacks essential context to assign a department, contains conflicting multi-department requests with no clear primary queue, or has no appropriate routing category.
+Step 2. Secondary Intent, Sentiment & Urgency (1-5 integer):
+- sentiment must be one of: "Positive", "Neutral", "Frustrated", "Hostile".
+- urgency must be integer 1 to 5 (5 = critical outage/hostile/security threat; do not inflate urgency for vague or casual emails).
+Step 3. Do Not Decide & Human Review Rules:
+- Set "do_not_decide": true and provide "refusal_reason" whenever category is "Insufficient Info / Do Not Decide".
+- Set "needs_human_review": true whenever do_not_decide is true, confidence_score < 0.80, sentiment is "Hostile", legal/regulatory terms appear, security payload is unsafe, or conflicting requests require human review.
+Step 4. Metadata Extraction (strictly from sanitized text; null if missing):
+- account_id, requested_dates, party_size, estimated_value.
+OUTPUT FORMAT: Return a strict JSON object with these exact keys:
+{
+  "category": "Sales / High-Value" | "Customer Service" | "Admin / Operations" | "Junk / Low-Priority" | "Insufficient Info / Do Not Decide",
+  "intent": "string",
+  "confidence_score": 0.90,
+  "urgency": 2,
+  "sentiment": "Neutral",
+  "needs_human_review": false,
+  "do_not_decide": false,
+  "refusal_reason": null,
+  "extracted_metadata": {
+    "account_id": null,
+    "requested_dates": null,
+    "party_size": null,
+    "estimated_value": null
+  }
+}
+
+BLACKBOARD SLATE (Sanitizer Output):
+is_safe: ${sanitizerRes.is_safe}
+security_flag: ${sanitizerRes.security_flag}
+sanitized_subject: ${sanitizerRes.sanitized_subject}
+sanitized_body: ${sanitizerRes.sanitized_body}`;
+
+      try {
+        const res2 = await callAgent(
+          'You are the Classifier & Extraction Agent for AI Email Triage. Return strict JSON only.',
+          prompt2,
+          activeConfig
+        );
+        agentTokens.classifierInput = res2.inputTokens;
+        agentTokens.classifierOutput = res2.outputTokens;
+        totalInputTokens += res2.inputTokens;
+        totalOutputTokens += res2.outputTokens;
+
+        const raw2 = res2.json || {};
+        const validCats = new Set([
+          'Sales / High-Value',
+          'Customer Service',
+          'Admin / Operations',
+          'Junk / Low-Priority',
+          'Insufficient Info / Do Not Decide'
+        ]);
+        if (typeof raw2.category !== 'string' || !validCats.has(raw2.category)) {
+          throw new FormatSchemaError(`Classifier returned invalid category "${String(raw2.category)}"`);
+        }
+        const urgencyNum = Number(raw2.urgency);
+        if (!Number.isFinite(urgencyNum) || urgencyNum < 1 || urgencyNum > 5) {
+          throw new FormatSchemaError(`Classifier returned invalid urgency "${String(raw2.urgency)}"`);
+        }
+
+        const isDnd =
+          Boolean(raw2.do_not_decide) ||
+          raw2.category === 'Insufficient Info / Do Not Decide';
+
+        classifierRes = {
+          category: raw2.category,
+          intent: typeof raw2.intent === 'string' && raw2.intent.trim() ? raw2.intent.trim() : 'General Inquiry',
+          confidence_score:
+            typeof raw2.confidence_score === 'number'
+              ? Math.max(0, Math.min(1, raw2.confidence_score))
+              : 0.85,
+          urgency: Math.round(urgencyNum),
+          sentiment: typeof raw2.sentiment === 'string' ? raw2.sentiment : 'Neutral',
+          needs_human_review: Boolean(raw2.needs_human_review) || isDnd || !sanitizerRes.is_safe,
+          do_not_decide: isDnd,
+          refusal_reason: isDnd ? (raw2.refusal_reason || 'Insufficient information to route reliably.') : null,
+          extracted_metadata: {
+            account_id: raw2.extracted_metadata?.account_id ?? null,
+            requested_dates: raw2.extracted_metadata?.requested_dates ?? null,
+            party_size: raw2.extracted_metadata?.party_size ?? null,
+            estimated_value: raw2.extracted_metadata?.estimated_value ?? null
+          }
+        };
+      } catch (err: any) {
+        if (activeConfig.strictBenchmark) {
+          const failureStatus = err instanceof FormatSchemaError ? 'FORMAT_ERROR' : 'API_ERROR';
+          stepDurations['agent2_classifier'] = Date.now() - t2;
+          return res.status(502).json({
+            success: false,
+            failureStatus,
+            error: err?.message || 'LLM classification failed in strict benchmark mode.',
+            durationMs: Date.now() - startTime,
+            slate
+          });
+        }
+        classifierRes = runCodeClassifier(slate.agent1_sanitizer);
+      }
+    }
     stepDurations['agent2_classifier'] = Date.now() - t2;
     slate.agent2_classifier = classifierRes;
 
@@ -911,10 +1131,11 @@ app.post('/api/triage/single', async (req: Request, res: Response) => {
     // Agent 3: Router & Action Agent
     // ---------------------------------------------
     const t3 = Date.now();
-    const prompt3 = `TITLE: You are the Router & Action Agent for AI Email Triage.
-ROLE: Your role is to evaluate classification metadata on the Blackboard Slate and determine optimal queue placement, team assignment, priority tagging, and alert recommendations.
+    const prompt3 = `TITLE: You are the Router & Action Agent for AI Email Triage (${activeConfig.promptId}).
+ROLE: Evaluate classification metadata on the Blackboard Slate and determine optimal queue placement, team assignment, priority tagging, and alert recommendations.
 TASKS: Using the classification slate inputs, compute the operational routing decision:
-Step 1. Destination Queue Assignment: Determine target queue (e.g., Sales_Gold_Queue, Support_Tier2_Escalation, Finance_AP, Human_Triage_Queue).
+Step 1. Destination Queue Assignment: Assign target_queue (e.g., Sales_Gold_Queue, Support_Tier1_Queue, Support_Tier2_Escalation, Finance_AP, Admin_Operations_Queue, Quarantine_Queue, or Human_Triage_Queue).
+- CRITICAL RULE: If category is "Insufficient Info / Do Not Decide" or do_not_decide is true, you MUST assign "Human_Triage_Queue" and crm_action "LOG_ONLY".
 Step 2. Priority Tagging: Assign operational priority tag: URGENT, HIGH, NORMAL, or LOW.
 Step 3. Notification Routing: Select real-time alert destination: SLACK_VIP_CHANNEL, TEAMS_LEAD_CHANNEL, or NONE.
 Step 4. CRM / Helpdesk System Action: Specify required backend system updates: CREATE_LEAD, UPDATE_TICKET, LOG_ONLY, or SKIP.
@@ -938,11 +1159,29 @@ ${JSON.stringify(slate.agent2_classifier, null, 2)}`;
 
     let routerRes: RouterOutput;
     try {
-      const res = await callAgent('You are the Router & Action Agent for AI Email Triage.', prompt3, activeConfig);
-      totalInputTokens += res.inputTokens;
-      totalOutputTokens += res.outputTokens;
-      routerRes = res.json as RouterOutput;
-    } catch {
+      const res3 = await callAgent('You are the Router & Action Agent for AI Email Triage. Return strict JSON only.', prompt3, activeConfig);
+      agentTokens.routerInput = res3.inputTokens;
+      agentTokens.routerOutput = res3.outputTokens;
+      totalInputTokens += res3.inputTokens;
+      totalOutputTokens += res3.outputTokens;
+
+      const raw3 = res3.json || {};
+      if (typeof raw3.target_queue !== 'string' || !raw3.target_queue.trim()) {
+        throw new FormatSchemaError('Router returned missing target_queue.');
+      }
+      routerRes = raw3 as RouterOutput;
+    } catch (err: any) {
+      if (activeConfig.strictBenchmark) {
+        const failureStatus = err instanceof FormatSchemaError ? 'FORMAT_ERROR' : 'API_ERROR';
+        stepDurations['agent3_router'] = Date.now() - t3;
+        return res.status(502).json({
+          success: false,
+          failureStatus,
+          error: err?.message || 'LLM routing failed in strict benchmark mode.',
+          durationMs: Date.now() - startTime,
+          slate
+        });
+      }
       routerRes = deterministicAnalyze(slate.raw_input).router;
     }
     stepDurations['agent3_router'] = Date.now() - t3;
@@ -952,86 +1191,48 @@ ${JSON.stringify(slate.agent2_classifier, null, 2)}`;
     // It runs on-demand only when the user clicks "Generate response draft" in the Forwarding tab.
 
     // ---------------------------------------------
-    // Agent 5: Token Telemetry & Business Advisory Agent
+    // Agent 5: Token Telemetry Agent (Deterministic Code Summary - 0 Extra LLM Calls)
     // ---------------------------------------------
     const t5 = Date.now();
-    const isCustomProvider = activeConfig.provider === 'custom';
+    const isCustomProvider = activeConfig.provider === 'custom' || activeConfig.provider === 'ollama';
     const benchmarkCost = isCustomProvider
       ? 0
-      : (totalInputTokens / 1000) * 0.0005 + (totalOutputTokens / 1000) * 0.0015;
-    const isTelemetryEnabled = activeConfig.enableTelemetry !== false;
+      : (totalInputTokens / 1000) * 0.00015 + (totalOutputTokens / 1000) * 0.0006;
 
-    let telemetryRes: TelemetryOutput;
-
-    if (!isTelemetryEnabled) {
-      // Telemetry Agent toggled OFF: Bypass LLM inference to save tokens and time
-      stepDurations['agent5_telemetry'] = 0;
-      telemetryRes = {
-        telemetry_summary: {
-          total_input_tokens: totalInputTokens,
-          total_output_tokens: totalOutputTokens,
-          total_pipeline_cost_usd: parseFloat(benchmarkCost.toFixed(6))
-        },
-        cost_optimization_recommendation: 'Telemetry Agent bypassed per user pipeline toggle (zero extra tokens consumed).',
-        business_process_advisory: 'Telemetry Agent disabled. Core triage was executed successfully.'
-      };
-    } else {
-      const prompt5 = `TITLE: You are the Token Telemetry & Business Advisory Agent for AI Email Triage.
-ROLE: Your role is to analyze pipeline execution metrics, compute transaction token costs, track model performance, and generate executive optimization and process advisory recommendations.
-TASKS: For each transaction state on the Blackboard Slate, execute the following evaluation:
-Step 1. Token Usage Computation: Note that Agent 1 (Sanitizer) and Agent 2 (Classifier) execute deterministically in code (0 LLM tokens). Total LLM input/output tokens from Agent 3 (Router): (Input: ${totalInputTokens}, Output: ${totalOutputTokens}).
-Step 2. Financial Cost Calculation: ${
-        isCustomProvider
-          ? 'Custom LLM Gateway pricing is $0.00 / 1k tokens. Total pipeline cost: $0.'
-          : `Compute total USD cost per transaction using benchmark enterprise API pricing ($0.0005 / 1k input tokens, $0.0015 / 1k output tokens). Baseline cost: $${benchmarkCost.toFixed(6)}.`
+    const telemetryRes: TelemetryOutput = {
+      telemetry_summary: {
+        total_input_tokens: totalInputTokens,
+        total_output_tokens: totalOutputTokens,
+        total_pipeline_cost_usd: parseFloat(benchmarkCost.toFixed(6))
       }
-CONSTRAINTS: Focus exclusively on computational cost, system telemetry. Do not alter routing outcomes on the Blackboard Slate.
-OUTPUT FORMAT: Return a strict JSON object following this format:
-{
-  "telemetry_summary": {
-    "total_input_tokens": ${totalInputTokens},
-    "total_output_tokens": ${totalOutputTokens},
-    "total_pipeline_cost_usd": ${parseFloat(benchmarkCost.toFixed(6))}
-  }
-}
-
-BLACKBOARD SLATE TRANSACTION SUMMARY:
-Category: ${slate.agent2_classifier.category}
-Urgency: ${slate.agent2_classifier.urgency}
-Needs Human Review: ${slate.agent2_classifier.needs_human_review}
-Assigned Queue: ${slate.agent3_router.target_queue}`;
-
-      try {
-        const res = await callAgent('You are the Token Telemetry & Business Advisory Agent.', prompt5, activeConfig);
-        telemetryRes = res.json as TelemetryOutput;
-        if (isCustomProvider && telemetryRes?.telemetry_summary) {
-          telemetryRes.telemetry_summary.total_pipeline_cost_usd = 0;
-        }
-      } catch {
-        telemetryRes = deterministicAnalyze(slate.raw_input).telemetry;
-        telemetryRes.telemetry_summary.total_input_tokens = totalInputTokens || telemetryRes.telemetry_summary.total_input_tokens;
-        telemetryRes.telemetry_summary.total_output_tokens = totalOutputTokens || telemetryRes.telemetry_summary.total_output_tokens;
-        telemetryRes.telemetry_summary.total_pipeline_cost_usd = isCustomProvider
-          ? 0
-          : parseFloat(benchmarkCost.toFixed(6)) || telemetryRes.telemetry_summary.total_pipeline_cost_usd;
-      }
-      stepDurations['agent5_telemetry'] = Date.now() - t5;
-    }
+    };
+    stepDurations['agent5_telemetry'] = activeConfig.enableTelemetry === false ? 0 : Date.now() - t5;
     slate.agent5_telemetry = telemetryRes;
 
     const totalDuration = Date.now() - startTime;
     slate.execution_meta = {
       provider: activeConfig.provider,
       model: activeConfig.model,
+      classifierMode: activeConfig.classifierMode,
+      strictBenchmark: activeConfig.strictBenchmark,
+      promptId: activeConfig.promptId,
+      temperature: activeConfig.temperature,
       totalDurationMs: totalDuration,
       stepDurationsMs: stepDurations,
+      agentTokens,
       executedAt: new Date().toISOString()
     };
 
     res.json({ success: true, slate });
   } catch (err: any) {
     console.error('Triage pipeline execution error:', err);
-    res.status(500).json({ success: false, error: err.message || 'Pipeline execution failed.' });
+    res.status(500).json({
+      success: false,
+      failureStatus: 'API_ERROR',
+      error: err.message || 'Pipeline execution failed.',
+      durationMs: Date.now() - startTime,
+      slate
+    });
   }
 });
 
@@ -1046,7 +1247,7 @@ app.post('/api/triage/draft-reply', async (req: Request, res: Response) => {
 
   const activeConfig: LLMConfig = config || {
     provider: 'gemini',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-4-hydrogen',
     endpoint: 'https://generativelanguage.googleapis.com',
     apiKey: process.env.GEMINI_API_KEY || ''
   };
@@ -1110,7 +1311,7 @@ app.post('/api/triage/step', async (req: Request, res: Response) => {
 
   const activeConfig: LLMConfig = config || {
     provider: 'gemini',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-4-hydrogen',
     endpoint: 'https://generativelanguage.googleapis.com',
     apiKey: process.env.GEMINI_API_KEY || ''
   };
@@ -1336,6 +1537,134 @@ app.post('/api/inbox/imap-sync', async (req: Request, res: Response) => {
   } finally {
     if (client) {
       await client.logout().catch(() => client?.close());
+    }
+  }
+});
+
+// ----------------------------------------------------
+// SMTP OUTBOUND FORWARDING & REPLY ROUTES
+// ----------------------------------------------------
+function formatSmtpError(err: any): string {
+  const msg = String(err?.message || 'SMTP operation failed.');
+  const code = String(err?.code || '');
+  if (code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || msg.includes('DEPTH_ZERO_SELF_SIGNED_CERT')) {
+    return 'Direct outbound SMTP/TLS connection was intercepted by the hosting sandbox network.';
+  }
+  if (code === 'EAUTH' || err?.responseCode === 535 || /auth|username and password not accepted|invalid login/i.test(msg)) {
+    return 'SMTP authentication failed. Check your email address and App Password.';
+  }
+  if (code === 'ETIMEDOUT' || code === 'ESOCKET' || /timeout/i.test(msg)) {
+    return 'SMTP connection timed out. Check host, port (465 SSL or 587 STARTTLS), and network access.';
+  }
+  return msg;
+}
+
+function sanitizeHeaderValue(val: unknown): string {
+  return String(val ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function extractEmailAddress(raw: string): string {
+  const cleaned = sanitizeHeaderValue(raw);
+  const angleMatch = cleaned.match(/<([^<>\s]+@[^<>\s]+)>/);
+  const candidate = angleMatch ? angleMatch[1] : cleaned;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+    throw new Error('Please enter a valid recipient email address.');
+  }
+  return candidate;
+}
+
+app.post('/api/forwarding/smtp-test', async (req: Request, res: Response) => {
+  const { host, port, secure, user, password } = req.body || {};
+  if (!user || typeof user !== 'string' || !password || typeof password !== 'string') {
+    return res.status(400).json({ success: false, message: 'SMTP username/email and password are required.' });
+  }
+
+  let transporter: Transporter | null = null;
+  try {
+    const validated = await validateImapTarget(host, port ?? 465);
+    const useSecure = typeof secure === 'boolean' ? secure : validated.port === 465;
+
+    transporter = nodemailer.createTransport({
+      host: validated.host,
+      port: validated.port,
+      secure: useSecure,
+      auth: {
+        user: user.trim(),
+        pass: password
+      },
+      connectionTimeout: 8000,
+      greetingTimeout: 6000,
+      socketTimeout: 10000,
+      logger: false,
+      debug: false
+    });
+
+    await transporter.verify();
+    res.json({
+      success: true,
+      message: `SMTP verified on ${validated.host}:${validated.port} (${useSecure ? 'SSL/TLS' : 'STARTTLS'}).`
+    });
+  } catch (err: any) {
+    res.status(400).json({ success: false, message: formatSmtpError(err) });
+  } finally {
+    if (transporter) {
+      transporter.close();
+    }
+  }
+});
+
+app.post('/api/forwarding/smtp-send', async (req: Request, res: Response) => {
+  const { smtp, mail } = req.body || {};
+  if (!smtp || !smtp.user || typeof smtp.user !== 'string' || !smtp.password || typeof smtp.password !== 'string') {
+    return res.status(400).json({ success: false, message: 'SMTP configuration and credentials are required.' });
+  }
+  if (!mail || typeof mail.to !== 'string' || typeof mail.text !== 'string' || !mail.text.trim()) {
+    return res.status(400).json({ success: false, message: 'Recipient email address and message body are required.' });
+  }
+
+  let transporter: Transporter | null = null;
+  try {
+    const validated = await validateImapTarget(smtp.host, smtp.port ?? 465);
+    const useSecure = typeof smtp.secure === 'boolean' ? smtp.secure : validated.port === 465;
+    const recipient = extractEmailAddress(mail.to);
+    const senderEmail = extractEmailAddress(smtp.user);
+    const senderName = sanitizeHeaderValue(smtp.fromName || '');
+    const fromHeader = senderName ? `"${senderName.replace(/"/g, '')}" <${senderEmail}>` : senderEmail;
+    const subjectLine = sanitizeHeaderValue(mail.subject) || '(No Subject)';
+
+    transporter = nodemailer.createTransport({
+      host: validated.host,
+      port: validated.port,
+      secure: useSecure,
+      auth: {
+        user: smtp.user.trim(),
+        pass: smtp.password
+      },
+      connectionTimeout: 8000,
+      greetingTimeout: 6000,
+      socketTimeout: 15000,
+      logger: false,
+      debug: false
+    });
+
+    const info = await transporter.sendMail({
+      from: fromHeader,
+      to: recipient,
+      subject: subjectLine,
+      text: mail.text
+    });
+
+    res.json({
+      success: true,
+      messageId: info.messageId,
+      accepted: info.accepted,
+      message: `Email sent to ${recipient} via ${validated.host} (Message ID: ${info.messageId || 'delivered'}).`
+    });
+  } catch (err: any) {
+    res.status(400).json({ success: false, message: formatSmtpError(err) });
+  } finally {
+    if (transporter) {
+      transporter.close();
     }
   }
 });

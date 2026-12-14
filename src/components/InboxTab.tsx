@@ -11,10 +11,13 @@ import {
   Sparkles,
   ArrowRight,
   CheckCircle2,
-  MailPlus
+  MailPlus,
+  Repeat,
+  FileDown
 } from 'lucide-react';
 import { EmailItem } from '../types/triage';
 import { renderSanitizedText } from '../utils/redaction';
+import { downloadDatasetCsvTemplate } from '../utils/evaluation';
 
 interface InboxTabProps {
   emails: EmailItem[];
@@ -23,6 +26,7 @@ interface InboxTabProps {
   onOpenCompose: () => void;
   onOpenConnectInbox: () => void;
   onProcessAll: () => void;
+  onBenchmark3x: () => void;
   onProcessSingle: (id: string) => void;
   onClearAll: () => void;
   onDeleteSingle: (id: string) => void;
@@ -38,6 +42,7 @@ export const InboxTab: React.FC<InboxTabProps> = ({
   onOpenCompose,
   onOpenConnectInbox,
   onProcessAll,
+  onBenchmark3x,
   onProcessSingle,
   onClearAll,
   onDeleteSingle,
@@ -107,13 +112,25 @@ export const InboxTab: React.FC<InboxTabProps> = ({
             <Upload className="w-3.5 h-3.5 text-slate-600" />
             <span>Upload Dataset (.json/.csv)</span>
           </button>
+          <button
+            type="button"
+            onClick={downloadDatasetCsvTemplate}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-semibold glass-btn border border-slate-300 hover:border-indigo-400 transition-all cursor-pointer"
+            title="Download CSV schema with ground-truth reference columns"
+          >
+            <FileDown className="w-3.5 h-3.5 text-slate-600" />
+            <span>CSV Template</span>
+          </button>
           <input
             ref={fileInputRef}
             type="file"
             accept=".json,.csv"
             multiple
             className="hidden"
-            onChange={(e) => onImportFiles(e.target.files)}
+            onChange={(e) => {
+              onImportFiles(e.target.files);
+              e.target.value = '';
+            }}
           />
 
           <button
@@ -123,6 +140,17 @@ export const InboxTab: React.FC<InboxTabProps> = ({
           >
             <Play className={`w-3.5 h-3.5 ${isProcessing ? 'animate-spin' : ''}`} />
             <span>{isProcessing ? 'Processing...' : 'Process all'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onBenchmark3x}
+            disabled={emails.length === 0 || isProcessing}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold bg-violet-600 hover:bg-violet-700 text-white shadow-sm disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            title="Run every email 3 times sequentially on the active model to measure 3-run consistency"
+          >
+            <Repeat className={`w-3.5 h-3.5 ${isProcessing ? 'animate-spin' : ''}`} />
+            <span>Run 3x Benchmark</span>
           </button>
 
           {emails.length > 0 && (
@@ -241,10 +269,32 @@ export const InboxTab: React.FC<InboxTabProps> = ({
                           Pending
                         </span>
                       )}
+                      {e.status === 'Error' && (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300"
+                          title={e.error || 'Triage error'}
+                        >
+                          <ShieldAlert className="w-2.5 h-2.5" />
+                          Error
+                        </span>
+                      )}
                       {isFlagged && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">
                           <ShieldAlert className="w-2.5 h-2.5" />
                           Security Threat
+                        </span>
+                      )}
+
+                      {(e.slate?.agent2_classifier?.do_not_decide ||
+                        e.slate?.agent2_classifier?.category === 'Insufficient Info / Do Not Decide') && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300">
+                          Do Not Decide
+                        </span>
+                      )}
+
+                      {e.testGroup && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                          {e.testGroup}
                         </span>
                       )}
 
@@ -324,9 +374,22 @@ export const InboxTab: React.FC<InboxTabProps> = ({
                     Incoming Message Content:
                   </span>
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
-                    {selectedEmail.body}
+                    {selectedEmail.body || '(Empty message body)'}
                   </div>
                 </div>
+
+                {/* Error Banner if triage failed */}
+                {selectedEmail.status === 'Error' && (
+                  <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5 text-red-800">
+                      <ShieldAlert className="w-4 h-4 text-red-600" />
+                      <span>Triage Error</span>
+                    </div>
+                    <p className="font-mono text-[11px] text-red-800 break-words">
+                      {selectedEmail.error || 'Unknown error occurred while processing this dataset item.'}
+                    </p>
+                  </div>
+                )}
 
                 {/* Slate Inspection Card if triaged */}
                 {selectedEmail.slate && (
@@ -369,10 +432,16 @@ export const InboxTab: React.FC<InboxTabProps> = ({
 
                       {/* Agent 2 Classification */}
                       <div className="p-2.5 rounded-lg bg-white border border-slate-200 shadow-xs">
-                        <span className="text-[10px] font-bold text-slate-500 block mb-0.5">AGENT 2: CLASSIFICATION</span>
+                        <span className="text-[10px] font-bold text-slate-500 block mb-0.5">AGENT 2: CLASSIFICATION (LLM)</span>
                         <div className="font-semibold text-slate-900">
                           {selectedEmail.slate.agent2_classifier?.category} · <span className="text-indigo-700">{selectedEmail.slate.agent2_classifier?.intent}</span>
                         </div>
+                        {(selectedEmail.slate.agent2_classifier?.do_not_decide ||
+                          selectedEmail.slate.agent2_classifier?.category === 'Insufficient Info / Do Not Decide') && (
+                          <div className="mt-1 text-[10px] font-bold text-purple-700">
+                            Abstained (Do Not Decide): {selectedEmail.slate.agent2_classifier?.refusal_reason || 'Needs human triage'}
+                          </div>
+                        )}
                       </div>
 
                       {/* Agent 3 Routing */}

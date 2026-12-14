@@ -34,7 +34,7 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
   runHistory = [],
   onClearHistory,
   activeProvider = 'gemini',
-  activeModel = 'gemini-3.8-flash'
+  activeModel = 'gemini-4-hydrogen'
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedModelFilter, setSelectedModelFilter] = useState<string>('all');
@@ -125,13 +125,17 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
     if ((r.confidenceScore || 0) >= 0.85) highConfCount++;
 
     agentTokens[0] += 0;
-    agentTokens[1] += 0;
-    if (r.telemetryEnabled === false) {
-      agentTokens[2] += Math.floor(inT * 0.42);
-      agentTokens[3] += Math.floor(inT * 0.58);
+    const metaTok = r.slate?.execution_meta?.agentTokens;
+    if (metaTok) {
+      agentTokens[1] += metaTok.classifierInput + metaTok.classifierOutput;
+      agentTokens[2] += metaTok.routerInput + metaTok.routerOutput;
+      agentTokens[4] += metaTok.telemetryInput + metaTok.telemetryOutput;
+    } else if (r.telemetryEnabled === false) {
+      agentTokens[1] += Math.floor(inT * 0.52);
+      agentTokens[2] += Math.floor(inT * 0.48);
     } else {
-      agentTokens[2] += Math.floor(inT * 0.36);
-      agentTokens[3] += Math.floor(inT * 0.48);
+      agentTokens[1] += Math.floor(inT * 0.45);
+      agentTokens[2] += Math.floor(inT * 0.39);
       agentTokens[4] += Math.floor(inT * 0.16);
     }
   });
@@ -182,8 +186,8 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
 
   const baselineBenchmarks = [
     {
-      name: 'Gemini 3.8 Flash',
-      modelId: 'gemini-3.8-flash',
+      name: 'Gemini 4 Hydrogen',
+      modelId: 'gemini-4-hydrogen',
       provider: 'gemini',
       baseLatency: '0.9s',
       baseCostPer1k: '$0.35'
@@ -378,9 +382,8 @@ export const AnalyticsDrawer: React.FC<AnalyticsDrawerProps> = ({
             <div className="h-32 flex items-end gap-3 pt-6 pb-2 px-2 border-b border-slate-200">
               {[
                 { name: '1. Sanitizer', val: agentTokens[0], isCode: true },
-                { name: '2. Classifier', val: agentTokens[1], isCode: true },
+                { name: '2. Classifier', val: agentTokens[1], isCode: false },
                 { name: '3. Router', val: agentTokens[2], isCode: false },
-                { name: '4. Drafter', val: agentTokens[3], isCode: false },
                 { name: '5. Telemetry', val: agentTokens[4], isCode: false }
               ].map((agent) => {
                 const pct = agent.isCode ? 6 : Math.max(14, Math.round((agent.val / maxAgentTok) * 100));

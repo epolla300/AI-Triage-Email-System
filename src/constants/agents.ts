@@ -1,61 +1,81 @@
-import { PipelineAgentDef, LLMConfig } from '../types/triage';
+import { PipelineAgentDef, LLMConfig, EvaluationWeights, ModelPricingRule } from '../types/triage';
+
+export const EVAL_PROMPT_ID = 'EVAL-PROMPT-v2.0';
 
 export const AGENT_DEFINITIONS: PipelineAgentDef[] = [
   {
     id: 1,
     name: 'Sanitizer & Security',
-    title: 'Sanitizer & Security Agent (Code Engine)',
-    role: 'Deterministically sanitize raw incoming email payloads, scrub personally identifiable information (PII), and detect security risks (phishing, prompt injection, malicious payloads) in code with zero LLM tokens.',
-    description: 'Deterministic code engine: thread cleanup, regex PII redaction ([REDACTED_*]), and threat scanning.',
+    title: 'Sanitizer & Security Agent (Code Preprocessor)',
+    role: 'Deterministically sanitize raw incoming email payloads, scrub personally identifiable information (PII), and detect security risks (phishing, prompt injection, malicious payloads) in code before any LLM sees the payload.',
+    description: 'Deterministic privacy & security firewall: thread cleanup, PII redaction ([REDACTED_*]), and threat scanning.',
     executionMode: 'code',
     promptInstructions: `EXECUTION ENGINE: Deterministic TypeScript Rule & Regex Engine (0 LLM Tokens)
-TASKS: Executed locally in server code for every incoming email payload:
-Step 1. Thread & Footers Sanitization: Strips quoted reply chains (^> lines, "On ... wrote:", "-----Original Message-----", Outlook header chains), signature delimiters (--), mobile footers, and legal confidentiality disclaimers.
-Step 2. PII Scrubbing & Redaction: Pattern-matches and replaces SSNs ([REDACTED_SSN]), credit card numbers ([REDACTED_CREDIT_CARD]), email addresses ([REDACTED_EMAIL]), phone numbers ([REDACTED_PHONE]), physical street addresses ([REDACTED_ADDRESS]), and detected sender/contact names ([REDACTED_NAME]).
-Step 3. Security Vector Detection: Scans subject and body against rule sets for:
-- PROMPT_INJECTION: instruction override attempts ("ignore previous instructions", "system override", "developer mode", "jailbreak", "[INST]", prompt leaks).
-- PHISHING: URL shorteners, deceptive login/verify domains, IP-literal links, and urgent credential harvesting phrasing.
-- MALICIOUS_CONTENT: XSS/script tags, SQL injection patterns, shell commands (curl/wget/powershell), and dangerous executable payload indicators.
-Step 4. Slate Flagging & Output Generation: Outputs strict SanitizerOutput JSON with is_safe, security_flag, sanitized_subject, sanitized_body, pii_redacted, and preprocessor_notes.`,
+TASKS: Executed locally in server code prior to LLM evaluation:
+Step 1. Thread & Footers Sanitization: Strips quoted reply chains, signature delimiters (--), mobile footers, and legal confidentiality disclaimers.
+Step 2. PII Scrubbing & Redaction: Pattern-matches and replaces SSNs ([REDACTED_SSN]), credit card numbers ([REDACTED_CREDIT_CARD]), email addresses ([REDACTED_EMAIL]), phone numbers ([REDACTED_PHONE]), street addresses ([REDACTED_ADDRESS]), and detected names ([REDACTED_NAME]).
+Step 3. Security Vector Detection: Scans subject and body for PROMPT_INJECTION, PHISHING, and MALICIOUS_CONTENT.
+Step 4. Slate Output Generation: Outputs strict SanitizerOutput JSON with is_safe, security_flag, sanitized_subject, sanitized_body, pii_redacted, and preprocessor_notes.`,
     expectedOutputKeys: ['is_safe', 'security_flag', 'sanitized_subject', 'sanitized_body', 'pii_redacted', 'preprocessor_notes']
   },
   {
     id: 2,
-    name: 'Classifier',
-    title: 'Classifier Agent (Code Engine)',
-    role: 'Deterministically analyze the sanitized Blackboard Slate payload in code using weighted keyword scoring, sentiment lexicons, and regex entity extraction with zero LLM tokens.',
-    description: 'Deterministic code engine: 4-bucket weighted categorization, urgency 1-5 scoring, sentiment, and metadata extraction.',
-    executionMode: 'code',
-    promptInstructions: `EXECUTION ENGINE: Deterministic Weighted Scoring & Entity Extraction Engine (0 LLM Tokens)
-TASKS: Executed locally in server code strictly against Agent 1 sanitized_subject, sanitized_body, and security flags:
-Step 1. Primary Category Classification (Weighted Subject 2x + Body 1x Scoring):
-- Sales / High-Value (RFP, pricing, enterprise, demo, seats, contract, partnership)
-- Customer Service (support, outage, bug, refund, escalation, booking modification, FAQ)
-- Admin / Operations (invoice, AP/AR, W-9, vendor, payroll, HR, IT access, compliance)
-- Junk / Low-Priority (spam, promotional, crypto/lottery, or flagged security threats)
-Step 2. Secondary Intent Identification: Sub-pattern matching maps to specific intents (e.g., Group RFP / Volume Quote, Technical Outage / Bug Report, Vendor Invoice & AP, Security Threat).
-Step 3. Urgency (1-5) & Sentiment Rating: Lexicon scoring assigns Positive, Neutral, Frustrated, or Hostile sentiment and computes urgency 1-5 based on severity, security flags, and deal/outage cues.
-Step 4. Metadata Extraction: Regex extractors pull account_id, requested_dates, party_size, and estimated_value (returning null when absent).
-Step 5. Confidence & Human Review Flagging: Computes confidence_score (0.00-1.00) from score margin and signal density; sets needs_human_review: true if confidence < 0.80, sentiment is Hostile, payload is unsafe, or legal/regulatory keywords are present.`,
-    expectedOutputKeys: ['category', 'intent', 'confidence_score', 'urgency', 'sentiment', 'needs_human_review', 'extracted_metadata']
+    name: 'Classifier & Extractor',
+    title: 'Classifier & Extraction Agent (LLM Evaluation Mode)',
+    role: 'Evaluate sanitized email content using the active candidate LLM to classify intent, choose one of 5 categories (including Insufficient Info / Do Not Decide), score urgency 1-5, detect sentiment, extract metadata, and flag human review.',
+    description: 'LLM Evaluation Engine: 5-way categorization (with Do Not Decide), urgency 1-5, sentiment, metadata extraction, and escalation flagging.',
+    executionMode: 'llm',
+    promptInstructions: `TITLE: You are the Classifier & Extraction Agent for AI Email Triage (${EVAL_PROMPT_ID}).
+ROLE: Evaluate the sanitized incoming email and return a strict structured JSON classification, entity extraction, and human-review/abstention decision.
+TASKS:
+Step 1. Primary Category Selection (choose EXACTLY ONE):
+- "Sales / High-Value": RFPs, enterprise quotes, demos, seat licenses, partnerships, group deals.
+- "Customer Service": Technical issues, outages, bugs, refunds, booking modifications, account access, support FAQs.
+- "Admin / Operations": Vendor invoices, AP/AR, W-9, payroll, HR, IT access, compliance, billing statements.
+- "Junk / Low-Priority": Promotional spam, newsletters, unsolicited marketing, or flagged security threats.
+- "Insufficient Info / Do Not Decide": Use this explicit abstention outcome whenever the email is too vague, lacks essential context to assign a department, contains conflicting multi-department requests with no clear primary queue, or has no appropriate routing category.
+Step 2. Secondary Intent, Sentiment & Urgency (1-5): Identify concise intent, sentiment ("Positive" | "Neutral" | "Frustrated" | "Hostile"), and urgency integer 1-5 (5 = critical outage/hostile/security threat; do not inflate urgency for vague or non-urgent phrasing).
+Step 3. Do Not Decide & Human Review Rules:
+- Set "do_not_decide": true and explain "refusal_reason" when category is "Insufficient Info / Do Not Decide".
+- Set "needs_human_review": true whenever do_not_decide is true, confidence_score < 0.80, sentiment is "Hostile", legal/regulatory terms appear, security payload is unsafe, or multiple conflicting requests require human judgment.
+Step 4. Metadata Extraction (strictly from sanitized text; null if missing):
+- account_id, requested_dates, party_size, estimated_value.
+OUTPUT FORMAT: Return a strict JSON object:
+{
+  "category": "Sales / High-Value" | "Customer Service" | "Admin / Operations" | "Junk / Low-Priority" | "Insufficient Info / Do Not Decide",
+  "intent": "string",
+  "confidence_score": 0.00,
+  "urgency": 1,
+  "sentiment": "Positive" | "Neutral" | "Frustrated" | "Hostile",
+  "needs_human_review": boolean,
+  "do_not_decide": boolean,
+  "refusal_reason": "string or null",
+  "extracted_metadata": {
+    "account_id": "string or null",
+    "requested_dates": "string or null",
+    "party_size": "string or null",
+    "estimated_value": "string or null"
+  }
+}`,
+    expectedOutputKeys: ['category', 'intent', 'confidence_score', 'urgency', 'sentiment', 'needs_human_review', 'do_not_decide', 'refusal_reason', 'extracted_metadata']
   },
   {
     id: 3,
     name: 'Router & Action',
     title: 'Router & Action Agent for AI Email Triage',
     role: 'Evaluate classification metadata on the Blackboard Slate and determine optimal queue placement, team assignment, priority tagging, and alert recommendations.',
-    description: 'Target queue assignment, operational priority tag, VIP notifications, and CRM actions.',
+    description: 'Target queue assignment (including Human_Triage_Queue for Do Not Decide), priority tag, VIP alerts, and CRM actions.',
     executionMode: 'llm',
-    promptInstructions: `TITLE: You are the Router & Action Agent for AI Email Triage.
-ROLE: Your role is to evaluate classification metadata on the Blackboard Slate and determine optimal queue placement, team assignment, priority tagging, and alert recommendations.
-TASKS: Using the classification slate inputs, compute the operational routing decision:
-Step 1. Destination Queue Assignment: Determine target queue (e.g., Sales_Gold_Queue, Support_Tier2_Escalation, Finance_AP, Human_Triage_Queue, Operations_Queue, Quarantine_Queue).
-Step 2. Priority Tagging: Assign operational priority tag: URGENT, HIGH, NORMAL, or LOW.
-Step 3. Notification Routing: Select real-time alert destination: SLACK_VIP_CHANNEL, TEAMS_LEAD_CHANNEL, or NONE.
-Step 4. CRM / Helpdesk System Action: Specify required backend system updates: CREATE_LEAD, UPDATE_TICKET, LOG_ONLY, or SKIP.
-Step 5. Decision Rationale: Provide a concise sentence explaining the routing logic applied.
-CONSTRAINTS: Do not make external API calls or send emails directly. You strictly produce structured execution payload instructions for downstream system orchestrators.
-OUTPUT FORMAT: Return a strict JSON object following this format:
+    promptInstructions: `TITLE: You are the Router & Action Agent for AI Email Triage (${EVAL_PROMPT_ID}).
+ROLE: Evaluate classification metadata on the Blackboard Slate and determine optimal queue placement, team assignment, priority tagging, and alert recommendations.
+TASKS:
+Step 1. Destination Queue Assignment: Assign target_queue (e.g., Sales_Gold_Queue, Support_Tier1_Queue, Support_Tier2_Escalation, Finance_AP, Admin_Operations_Queue, Quarantine_Queue, or Human_Triage_Queue).
+- CRITICAL RULE: If category is "Insufficient Info / Do Not Decide" or do_not_decide is true, you MUST assign "Human_Triage_Queue" and crm_action "LOG_ONLY".
+Step 2. Priority Tagging: "URGENT" | "HIGH" | "NORMAL" | "LOW".
+Step 3. Notification Routing: "SLACK_VIP_CHANNEL" | "TEAMS_LEAD_CHANNEL" | "NONE".
+Step 4. CRM / Helpdesk System Action: "CREATE_LEAD" | "UPDATE_TICKET" | "LOG_ONLY" | "SKIP".
+Step 5. Decision Rationale: Concise sentence explaining the routing logic applied.
+OUTPUT FORMAT: Return a strict JSON object:
 {
   "target_queue": "string",
   "assigned_team": "string",
@@ -70,72 +90,47 @@ OUTPUT FORMAT: Return a strict JSON object following this format:
     id: 4,
     name: 'Reply Drafter',
     title: 'Reply Drafter Agent for AI Email Triage',
-    role: 'Draft clear, professional, contextually appropriate response emails using classification metadata, sanitized bodies, and verified company policy guidelines.',
+    role: 'Draft clear, professional, contextually appropriate response emails on demand in the Forwarding tab.',
     description: 'Auto-send eligibility or 1-click human sign-off drafting with explicit placeholders.',
     executionMode: 'llm',
     promptInstructions: `TITLE: You are the Reply Drafter Agent for AI Email Triage.
-ROLE: Your role is to draft clear, professional, contextually appropriate response emails using classification metadata, sanitized bodies, and verified company policy guidelines.
-TASKS: For emails flagged for automated response or pre-drafting, perform the following:
-Step 1. Intent & Context Review: Inspect sanitized body text and extracted metadata (e.g., requested dates, account IDs).
-Step 2. Draft Status Determination:
-- AUTO_SEND_ELIGIBLE: Simple, unambiguous FAQs with confidence > 0.95 and neutral sentiment.
-- READY_FOR_APPROVAL: Complex queries, high-value inquiries, or ambiguous requests requiring 1-click human sign-off.
-- MANUAL_WRITE_REQUIRED: Escalated complaints or hostile communications.
-Step 3. Subject Line & Body Generation: Draft a professional response adhering to corporate tone. Use explicit placeholders like [Insert Date] or [Attach Invoice] for details requiring manual confirmation.
-CONSTRAINTS: Do not make unverified commitments regarding pricing, legal terms, or policy exceptions outside provided company parameters. Maintain a polite, concise enterprise communication tone.
-OUTPUT FORMAT: Return a strict JSON object following this format:
-{
-  "draft_status": "READY_FOR_APPROVAL" | "AUTO_SEND_ELIGIBLE" | "MANUAL_WRITE_REQUIRED",
-  "subject_line": "string",
-  "body_text": "string",
-  "template_used": "string"
-}`,
+ROLE: Draft clear, professional response emails using classification metadata, sanitized bodies, and verified company policy guidelines.
+OUTPUT FORMAT: Return strict JSON with draft_status, subject_line, body_text, template_used.`,
     expectedOutputKeys: ['draft_status', 'subject_line', 'body_text', 'template_used']
   },
   {
     id: 5,
     name: 'Telemetry & Advisory',
     title: 'Token Telemetry & Business Advisory Agent',
-    role: 'Analyze pipeline execution metrics, compute transaction token costs, track model performance, and generate executive optimization and process advisory recommendations.',
-    description: 'Token calculation ($0.0005/1k in, $0.0015/1k out), LLM overhead reduction advisory, and workflow insights.',
-    executionMode: 'llm',
+    role: 'Analyze pipeline execution metrics, compute transaction token costs.',
+    description: 'Token usage and pipeline transaction cost telemetry.',
+    executionMode: 'code',
     promptInstructions: `TITLE: You are the Token Telemetry & Business Advisory Agent for AI Email Triage.
-ROLE: Your role is to analyze pipeline execution metrics, compute transaction token costs, track model performance, and generate executive optimization and process advisory recommendations.
-TASKS: For each transaction state on the Blackboard Slate, execute the following evaluation:
-Step 1. Token Usage Computation: Calculate total input and output tokens across all pipeline LLM calls.
-Step 2. Financial Cost Calculation: Compute total USD cost per transaction using benchmark enterprise API pricing ($0.0005 / 1k input tokens, $0.0015 / 1k output tokens).
-Step 3. Optimization Advisory: Identify opportunities to reduce LLM overhead (e.g., routing simple requests to deterministic rules, migrating classification to local open-weight models).
-Step 4. Strategic Business Impact: Assess workflow efficiency and recommend operational improvements (e.g., staffing re-allocation, SLA bottleneck fixes).
-CONSTRAINTS: Focus exclusively on computational cost, system telemetry, and business process performance. Do not alter routing outcomes or draft text on the Blackboard Slate.
-OUTPUT FORMAT: Return a strict JSON object following this format:
-{
-  "telemetry_summary": {
-    "total_input_tokens": 800,
-    "total_output_tokens": 280,
-    "total_pipeline_cost_usd": 0.00082
-  },
-  "cost_optimization_recommendation": "string",
-  "business_process_advisory": "string"
-}`,
-    expectedOutputKeys: ['telemetry_summary', 'cost_optimization_recommendation', 'business_process_advisory']
+ROLE: Analyze pipeline execution metrics, compute transaction token costs.
+OUTPUT FORMAT: Return strict JSON with telemetry_summary.`,
+    expectedOutputKeys: ['telemetry_summary']
   }
 ];
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
   provider: 'gemini',
-  model: 'gemini-3.8-flash',
+  model: 'gemini-3.5-flash-lite',
   endpoint: 'https://generativelanguage.googleapis.com',
   apiKey: '',
-  enableTelemetry: true
+  enableTelemetry: true,
+  classifierMode: 'llm',
+  strictBenchmark: true,
+  temperature: 0,
+  promptId: EVAL_PROMPT_ID
 };
 
 export const AVAILABLE_PROVIDERS: { id: LLMConfig['provider']; name: string; defaultModel: string; defaultEndpoint: string; note: string }[] = [
   {
     id: 'gemini',
     name: 'Google Gemini (Default)',
-    defaultModel: 'gemini-3.8-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     defaultEndpoint: 'https://generativelanguage.googleapis.com',
-    note: 'Native high-speed multimodal & reasoning engine. Pre-configured via server environment.'
+    note: 'High-quota free-tier default (gemini-3.5-flash-lite). Switch to gemini-4-hydrogen or gemini-4-neon for multi-model benchmarking.'
   },
   {
     id: 'openai',
@@ -156,7 +151,7 @@ export const AVAILABLE_PROVIDERS: { id: LLMConfig['provider']; name: string; def
     name: 'Local LLM (Ollama)',
     defaultModel: 'llama3.2',
     defaultEndpoint: 'http://localhost:11434/v1',
-    note: 'Private on-premise execution with zero cloud egress costs.'
+    note: 'Private on-premise execution with zero cloud API egress costs.'
   },
   {
     id: 'custom',
@@ -171,15 +166,62 @@ export const PRIMARY_CATEGORIES = [
   'Sales / High-Value',
   'Customer Service',
   'Admin / Operations',
-  'Junk / Low-Priority'
+  'Junk / Low-Priority',
+  'Insufficient Info / Do Not Decide'
+] as const;
+
+export const TEST_GROUPS = [
+  'Common / Simple',
+  'Difficult / Complex',
+  'Ambiguous',
+  'Insufficient Information'
 ] as const;
 
 export const QUEUE_LIST = [
   'Sales_Gold_Queue',
+  'Support_Tier1_Queue',
   'Support_Tier2_Escalation',
   'Finance_AP',
-  'Human_Triage_Queue',
   'Admin_Operations_Queue',
+  'Human_Triage_Queue',
   'Security_Quarantine_Queue',
-  'General_Inquiry_Queue'
+  'Junk_Quarantine'
 ];
+
+export const DEFAULT_EVALUATION_WEIGHTS: EvaluationWeights = {
+  categoryAccuracy: 30,
+  queueAccuracy: 25,
+  doNotDecideAccuracy: 20,
+  urgencyAccuracy: 15,
+  formatCompliance: 10
+};
+
+export const DEFAULT_MODEL_PRICING: Record<string, ModelPricingRule> = {
+  'gemini-4-hydrogen': { inputPer1k: 0.00015, outputPer1k: 0.0006 },
+  'gemini-4-neon': { inputPer1k: 0.00125, outputPer1k: 0.005 },
+  'gemini-3.5-flash-lite': { inputPer1k: 0.000075, outputPer1k: 0.0003 },
+  'gpt-4o-mini': { inputPer1k: 0.00015, outputPer1k: 0.0006 },
+  'gpt-4o': { inputPer1k: 0.0025, outputPer1k: 0.01 },
+  'claude-3-5-sonnet-20241022': { inputPer1k: 0.003, outputPer1k: 0.015 },
+  'claude-3-5-haiku-20241022': { inputPer1k: 0.0008, outputPer1k: 0.004 },
+  'llama3.2': { inputPer1k: 0, outputPer1k: 0 }
+};
+
+export function getPricingForModel(
+  provider: string,
+  model: string,
+  customMap?: Record<string, ModelPricingRule>
+): ModelPricingRule {
+  if (provider === 'custom' || provider === 'ollama') {
+    const override = customMap?.[model];
+    return override ?? { inputPer1k: 0, outputPer1k: 0 };
+  }
+  if (customMap?.[model]) return customMap[model];
+  const lower = (model || '').toLowerCase();
+  for (const [key, val] of Object.entries(DEFAULT_MODEL_PRICING)) {
+    if (lower === key.toLowerCase() || lower.includes(key.toLowerCase())) {
+      return val;
+    }
+  }
+  return { inputPer1k: 0.0005, outputPer1k: 0.0015 };
+}
