@@ -1,1 +1,1 @@
-Devloped For IS 4545 at Kennesaw State, here is a comprehensive system for categorizing emails while bieng focused on protecting personal information, accuracy, and repeatability. Made by Evan Pollard, CJ, Ryan, ANdrew
+Devloped For IS 4545 at Kennesaw State, here is a comprehensive system for categorizing and fowarding emails to save time by automating a very repitive task, while bieng focused on protecting personal information, accuracy, and repeatability. Made by Evan Pollard, CJ, Ryan, ANdrew
